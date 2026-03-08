@@ -1,0 +1,5 @@
+{
+  "schedule": "*/30 * * * * *",
+  "pendleApiUrl": "https://api-v2.pendle.finance/core/v1/42161/markets/active",
+  "factoryAddress": "0x0000000000000000000000000000000000000000"
+}

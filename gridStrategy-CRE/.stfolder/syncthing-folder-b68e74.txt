@@ -1,0 +1,5 @@
+# This directory is a Syncthing folder marker.
+# Do not delete.
+
+folderID: k36uc-lm5hw
+created: 2026-01-10T22:18:18+08:00

@@ -1,0 +1,4 @@
+*.env
+gridStrategy-CRE/out/
+gridStrategy-CRE/lib/
+my-workflow/node_modules/
