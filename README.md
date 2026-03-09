@@ -1,145 +1,192 @@
-# GridStrategy CRE Workflow
+# GridStrategy — Automated Grid Trading with Chainlink CRE
 
-Chainlink CRE (Chainlink Runtime Environment) 自动化工作流，用于监控 Pendle Finance 最优稳定币 PT 市场并自动更新 GridStrategyFactory 合约。
+> 🏆 **Chainlink Hackathon Project** — An automated DeFi grid strategy vault on Arbitrum, powered by **Chainlink CRE (Chainlink Runtime Environment)** for trustless off-chain computation and on-chain execution.
 
-## 架构概述
+## 💡 What It Does
+
+GridStrategy is a **non-custodial grid trading vault** that automatically maintains a configurable ratio between **blue-chip tokens** (WETH/WBTC) and **Pendle PT (Principal Tokens)** on Arbitrum. The system uses **Chainlink CRE** to:
+
+1. **Discover** the highest-yield PT market from Pendle Finance every 5 minutes
+2. **Reach DON consensus** across multiple Chainlink nodes on the best market data
+3. **Update on-chain** the optimal PT market and trigger portfolio rebalancing — fully automated, no manual intervention
 
 ```
-┌─────────────────┐     ┌──────────────────┐     ┌────────────────────────┐
-│  Pendle API     │────>│  CRE Workflow    │────>│  GridStrategyFactory   │
-│  (PT Markets)   │     │  (DON Consensus) │     │  (Arbitrum Mainnet)    │
-└─────────────────┘     └──────────────────┘     └────────────────────────┘
+┌─────────────────┐       ┌─────────────────────┐       ┌────────────────────────┐
+│  Pendle Finance │──────>│   Chainlink CRE     │──────>│  GridStrategyFactory   │
+│  REST API       │       │   (DON Consensus)   │       │  (Arbitrum Mainnet)    │
+└─────────────────┘       └─────────────────────┘       └────────────────────────┘
+        Market Data            Off-chain Compute             On-chain Execution
 ```
 
-1. **CRE Workflow**: 每 5 分钟从 Pendle API 获取最优稳定币 PT 市场数据
-2. **DON Consensus**: 多个节点达成共识并生成签名报告
-3. **On-chain Update**: 将报告写入 GridStrategyFactory 合约
+---
 
-## 前置条件
+## 🏗️ Architecture
 
-### 1. 安装 Bun
+### Smart Contracts (`gridStrategy-CRE/src/`)
+
+| Contract | Description |
+|----------|-------------|
+| [**GridStrategy.sol**](gridStrategy-CRE/src/GridStrategy.sol) | Core factory & vault logic — user deposits, vault creation, rebalancing, PT buying, and rollover |
+| [**GridCREReceiver.sol**](gridStrategy-CRE/src/GridCREReceiver.sol) | Chainlink CRE receiver — implements `IReceiver` to accept DON-signed reports and dispatch actions |
+| [**GridStrategyLib.sol**](gridStrategy-CRE/src/GridStrategyLib.sol) | Library for CRE metadata parsing (workflow name, owner extraction) |
+| [**DeployGridStrategy.s.sol**](gridStrategy-CRE/script/DeployGridStrategy.s.sol) | Foundry deployment script — deploys Factory + CRE Receiver with Chainlink price feeds |
+
+### CRE Workflow (`my-workflow/`)
+
+| File | Description |
+|------|-------------|
+| [**main.ts**](my-workflow/main.ts) | CRE workflow entry — fetches Pendle API, reads vault states, builds rebalance params, writes reports on-chain |
+| [**workflow.yaml**](my-workflow/workflow.yaml) | Workflow settings — staging/production targets |
+| [**config.production.json**](my-workflow/config.production.json) | Production config — cron schedule, Pendle API URL, factory address |
+
+---
+
+## ⚙️ How It Works
+
+### 1. User Deposits & Vault Creation
+
+Users deposit stablecoins (USDC/USDT/DAI) and choose a blue-chip token (WETH or WBTC) with a target balance ratio (e.g., 60% PT / 40% WETH). The factory creates a personal **GridVault** that holds both PT positions and blue-chip tokens.
+
+### 2. CRE Workflow — Automated Market Discovery
+
+The [CRE workflow](my-workflow/main.ts) runs on the Chainlink DON every 5 minutes:
+
+- **Fetch**: Queries Pendle Finance API for all active PT markets on Arbitrum
+- **Select**: Identifies the market with the highest implied APY
+- **Consensus**: All DON nodes agree on the same best market data
+- **Report**: Encodes `CREReport { ptAddress, marketAddress, impliedApy }` and writes it on-chain
+
+### 3. CRE Receiver — On-chain Report Handling
+
+The [GridCREReceiver](gridStrategy-CRE/src/GridCREReceiver.sol) implements Chainlink's [`IReceiver`](https://github.com/smartcontractkit/chainlink/blob/develop/contracts/src/v0.8/keystone/interfaces/IReceiver.sol) interface and handles two report types:
+
+| Report Type | Action |
+|-------------|--------|
+| `UPDATE_MARKET` | Updates the best PT market across all active vaults |
+| `BATCH_REBALANCE` | Executes portfolio rebalancing for vaults that have drifted from their target ratio |
+
+### 4. Auto-Rebalancing
+
+When a vault's actual ratio deviates beyond its threshold, the CRE workflow:
+1. Reads each vault's `checkNeedRebalance()` state on-chain
+2. Calls Pendle's swap API to get optimal routing via KyberSwap aggregator
+3. Submits a `BATCH_REBALANCE` report that the receiver dispatches to each vault
+
+### 5. PT Rollover
+
+When PT positions expire, vaults automatically redeem matured PTs and reinvest into the current best PT market.
+
+---
+
+## 🔗 Chainlink Integrations
+
+| Chainlink Service | Usage | Related Files |
+|-------------------|-------|---------------|
+| **CRE (Runtime Environment)** | Off-chain workflow execution with DON consensus | [main.ts](my-workflow/main.ts), [workflow.yaml](my-workflow/workflow.yaml), [config.production.json](my-workflow/config.production.json) |
+| **CRE `IReceiver`** | On-chain report ingestion from CRE workflows | [GridCREReceiver.sol](gridStrategy-CRE/src/GridCREReceiver.sol) |
+| **Data Feeds (Price Feeds)** | USDC/USDT/DAI and ETH/BTC price oracles for vault value calculation | [GridStrategy.sol](gridStrategy-CRE/src/GridStrategy.sol), [DeployGridStrategy.s.sol](gridStrategy-CRE/script/DeployGridStrategy.s.sol) |
+| **CRE SDK** | `@chainlink/cre-sdk` — CronCapability, HTTPClient, EVMClient, consensus, report signing | [main.ts](my-workflow/main.ts), [package.json](my-workflow/package.json) |
+
+---
+
+## 🚀 Quick Start
+
+### Prerequisites
+
 ```bash
+# Install Bun
 curl -fsSL https://bun.sh/install | bash
-```
 
-### 2. 安装 CRE CLI
-```bash
+# Install CRE CLI
 npm install -g @chainlink/cre-cli
+
+# Install Foundry
+curl -L https://foundry.paradigm.xyz | bash && foundryup
 ```
 
-### 3. 安装 Foundry
-```bash
-curl -L https://foundry.paradigm.xyz | bash
-foundryup
-```
-
-## 部署步骤
-
-### Step 1: 部署 Solidity 合约到 Arbitrum
+### Deploy Contracts
 
 ```bash
-# 进入合约目录
-cd ../gridStrategy-CRE
+cd gridStrategy-CRE
 
-# 设置环境变量
 export PRIVATE_KEY=<your-private-key>
-export ARBISCAN_API_KEY=<your-arbiscan-api-key>
 
-# 部署合约
 forge script script/DeployGridStrategy.s.sol:DeployGridStrategy \
     --rpc-url https://arb1.arbitrum.io/rpc \
-    --broadcast \
-    --verify
-
-# 记录部署的 Factory 地址
+    --broadcast --verify
 ```
 
-### Step 2: 更新配置文件
-
-更新 `config.production.json` 中的 `factoryAddress` 为刚部署的合约地址：
-
-```json
-{
-  "schedule": "0 */5 * * * *",
-  "apiUrl": "https://api-v2.pendle.finance/core/v1/42161/markets/active",
-  "factoryAddress": "0x<部署的Factory地址>"
-}
-```
-
-### Step 3: 配置 CRE 权限
-
-在合约中配置允许的 CRE sender 和 workflow：
-
-```solidity
-// 调用 GridStrategyFactory.setCREConfig()
-// senders: Chainlink DON forwarder 地址
-// workflowNames: bytes10 格式的 workflow name
-// workflowOwners: workflow owner 地址
-```
-
-### Step 4: 安装 Workflow 依赖
+### Run CRE Workflow
 
 ```bash
-cd my-workflow
-bun install
-```
+cd my-workflow && bun install
 
-### Step 5: 模拟 Workflow
+# Simulate locally
+cre workflow simulate ../my-workflow --target staging-settings
 
-```bash
-# 从项目根目录运行
-cre workflow simulate ./my-workflow --target=staging-settings
-```
-
-### Step 6: 部署 Workflow 到 Chainlink
-
-```bash
-# 设置环境变量
+# Deploy to Chainlink DON
 export CRE_ETH_PRIVATE_KEY=<your-private-key>
-
-# 部署到生产环境
-cre workflow deploy ./my-workflow --target=production-settings
+cre workflow deploy ../my-workflow --target production-settings
 ```
 
-## 配置说明
+---
 
-### workflow.yaml
-- `workflow-name`: Workflow Registry 中的名称
-- `workflow-path`: 工作流入口文件路径
-- `config-path`: 配置文件路径
+## ✅ Simulation Result
 
-### config.production.json
-- `schedule`: Cron 表达式 (每 5 分钟触发)
-- `apiUrl`: Pendle Finance API 端点
-- `factoryAddress`: GridStrategyFactory 合约地址
+The workflow has been successfully tested using the CRE CLI simulator against production settings:
 
-### project.yaml
-- `chain-name`: 目标链名称 (`ethereum-mainnet-arbitrum-1`)
-- `url`: RPC 端点
+```
+$ cre workflow simulate my-workflow --target production-settings
 
-## 合约接口
+✓ Workflow compiled
+[SIMULATION] Simulator Initialized
+[SIMULATION] Running trigger trigger=cron-trigger@1.0.0
+[USER LOG] GridStrategy workflow triggered
+[USER LOG] Step 1: Fetching best PT market...
+[USER LOG] Found best market: 0x44688047c0a8bab55bf0b19f9d47d567b2c3319f with APY: 22.25%
+[USER LOG] Market update report written. Status: 2
+[USER LOG] Step 2: Checking vaults for rebalance...
+[USER LOG] No vaults need rebalancing
 
-GridStrategyFactory 实现 `IReceiver` 接口接收 CRE 报告：
+✓ Workflow Simulation Result:
+"Updated best market: 0x44688047c0a8bab55bf0b19f9d47d567b2c3319f; No vaults need rebalancing"
 
-```solidity
-function onReport(bytes calldata metadata, bytes calldata rawReport) external;
+[SIMULATION] Execution finished signal received
+╭──────────────────────────────────────────────────────╮
+│ Simulation complete! Ready to deploy your workflow?  │
+╰──────────────────────────────────────────────────────╯
 ```
 
-报告数据结构：
-```solidity
-struct CREReport {
-    address ptAddress;      // 最优 PT 代币地址
-    address marketAddress;  // 对应的市场地址
-    uint256 impliedApy;     // APY (18 decimals)
-}
+> **What this demonstrates:**
+> - ✅ CRE workflow compiles and initializes correctly
+> - ✅ Cron trigger fires and executes the handler
+> - ✅ Pendle Finance API is queried successfully — best PT market discovered (APY: 22.25%)
+> - ✅ DON consensus report is built and written on-chain (`Status: 2`)
+> - ✅ Vault rebalance check runs against the live Arbitrum factory contract
+
+---
+
+## 📁 Project Structure
+
+```
+my-project/
+├── project.yaml                     # CRE project config (RPCs, chains)
+├── gridStrategy-CRE/               # Solidity contracts (Foundry)
+│   ├── src/
+│   │   ├── GridStrategy.sol         # Factory + Vault logic
+│   │   ├── GridCREReceiver.sol      # Chainlink CRE IReceiver
+│   │   └── GridStrategyLib.sol      # CRE metadata parser
+│   ├── script/
+│   │   └── DeployGridStrategy.s.sol # Deployment script
+│   └── lib/                         # Dependencies (OpenZeppelin, Pendle, Chainlink)
+└── my-workflow/                     # CRE TypeScript workflow
+    ├── main.ts                      # Workflow logic
+    ├── workflow.yaml                # Workflow settings
+    └── config.production.json       # Production config
 ```
 
-## 注意事项
+---
 
-1. **Gas 费用**: 确保 Workflow Owner 账户有足够的 ETH 支付 Arbitrum 上的 gas 费用
-2. **CRE 权限**: 必须在合约中正确配置允许的 sender 和 workflow
-3. **API 限制**: Pendle API 可能有速率限制，不要设置过于频繁的触发间隔
+## 📜 License
 
-```bash
-cre workflow simulate ./hello-world --target=staging-settings
-```
+MIT
