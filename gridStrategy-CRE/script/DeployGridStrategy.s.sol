@@ -2,7 +2,7 @@
 pragma solidity ^0.8.13;
 
 import {Script, console} from "forge-std/Script.sol";
-import {GridStrategyFactory} from "../src/GridStrategy.sol";
+import {GridStrategyFactory, GridVault} from "../src/GridStrategy.sol";
 import {GridCREReceiver} from "../src/GridCREReceiver.sol";
 
 contract DeployGridStrategy is Script {
@@ -41,7 +41,11 @@ contract DeployGridStrategy is Script {
         blueChipTokens[0] = WETH;
         blueChipTokens[1] = WBTC;
 
-        // 1. 部署 GridStrategyFactory
+        // 1. 部署 GridVault 实现合约 (用于 Clone)
+        GridVault vaultImpl = new GridVault();
+        console.log("GridVault implementation deployed at:", address(vaultImpl));
+
+        // 2. 部署 GridStrategyFactory
         GridStrategyFactory factory = new GridStrategyFactory(
             true, // isActive
             stableCoins,
@@ -50,15 +54,19 @@ contract DeployGridStrategy is Script {
         );
         console.log("GridStrategyFactory deployed at:", address(factory));
 
-        // 2. 部署 GridCREReceiver
+        // 3. 设置 Vault 实现合约
+        factory.setVaultImplementation(address(vaultImpl));
+        console.log("Vault implementation linked to Factory");
+
+        // 4. 部署 GridCREReceiver
         GridCREReceiver creReceiver = new GridCREReceiver(address(factory));
         console.log("GridCREReceiver deployed at:", address(creReceiver));
 
-        // 3. 配置 Factory 的 CREReceiver
+        // 5. 配置 Factory 的 CREReceiver
         factory.setCREReceiver(address(creReceiver));
         console.log("CREReceiver linked to Factory");
 
-        // 4. 设置蓝筹代币价格源
+        // 6. 设置蓝筹代币价格源
         factory.setBlueChipPriceFeed("WETH", USDC, ETH_USD_FEED);
         factory.setBlueChipPriceFeed("WETH", USDT, ETH_USD_FEED);
         factory.setBlueChipPriceFeed("WETH", DAI, ETH_USD_FEED);
@@ -68,7 +76,7 @@ contract DeployGridStrategy is Script {
         factory.setBlueChipPriceFeed("WBTC", DAI, BTC_USD_FEED);
         console.log("Price feeds configured");
 
-        // 5. 注意：部署后需要配置 CRE 权限
+        // 7. 注意：部署后需要配置 CRE 权限
         // creReceiver.setCREConfig(senders, workflowNames, workflowOwners);
 
         vm.stopBroadcast();

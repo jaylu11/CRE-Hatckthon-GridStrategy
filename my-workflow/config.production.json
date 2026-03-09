@@ -1,5 +1,5 @@
 {
   "schedule": "0 */5 * * * *",
   "pendleApiUrl": "https://api-v2.pendle.finance/core/v1/42161/markets/active",
-  "factoryAddress": "0x5A81ebd83D67a176d2436476c8719D33991b2F52"
+  "factoryAddress": "0xF8a241EbE072949BDfeDEa1e4d920d8B2E680fe2"
 }

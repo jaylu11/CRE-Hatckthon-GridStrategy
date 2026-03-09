@@ -11,4 +11,8 @@ remappings = [
     'chainlink/=lib/chainlink/contracts/',
     'pendle/=lib/pendle-core-v2-public/contracts/',
 ]
+
+[etherscan]
+arbitrum = { key = "", url = "https://api.arbiscan.io/api" }
+
 # See more config options https://github.com/foundry-rs/foundry/blob/master/crates/config/README.md#all-options

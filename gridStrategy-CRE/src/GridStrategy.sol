@@ -6,6 +6,8 @@ import {IERC20Metadata} from "openzeppelin/contracts/token/ERC20/extensions/IERC
 import {SafeERC20} from "@openzeppelin/contracts/token/ERC20/utils/SafeERC20.sol";
 import {Ownable} from "openzeppelin/contracts/access/Ownable.sol";
 import {ReentrancyGuard} from "openzeppelin/contracts/utils/ReentrancyGuard.sol";
+import {Clones} from "openzeppelin/contracts/proxy/Clones.sol";
+import {Initializable} from "openzeppelin/contracts/proxy/utils/Initializable.sol";
 import {IPAllActionV3} from "pendle/interfaces/IPAllActionV3.sol";
 import {
     TokenInput,
@@ -42,6 +44,7 @@ contract GridStrategyFactory is Ownable, ReentrancyGuard {
     // ============ State Variables ============
 
     bool public isActive;
+    address public vaultImplementation;
     address[] public vaultAddress;
     address[] public needRebalanceVaults;
 
@@ -85,6 +88,7 @@ contract GridStrategyFactory is Ownable, ReentrancyGuard {
     error NotKeeperOrOwner();
     error InvalidRatio();
     error NotCREReceiver();
+    error VaultImplementationNotSet();
 
     // ============ Modifiers ============
 
@@ -151,6 +155,11 @@ contract GridStrategyFactory is Ownable, ReentrancyGuard {
     /// @notice 设置策略激活状态
     function setActive(bool _isActive) external onlyOwner {
         isActive = _isActive;
+    }
+
+    /// @notice 设置 Vault 实现合约地址
+    function setVaultImplementation(address impl) external onlyOwner {
+        vaultImplementation = impl;
     }
 
     /// @notice 设置 keeper 状态
@@ -227,6 +236,7 @@ contract GridStrategyFactory is Ownable, ReentrancyGuard {
         uint256 rebalanceThreshold,
         string calldata blueChipTokenSymbol
     ) external moreThanZero(amount) isAllowedToken(stable) nonReentrant onlyWhenActive {
+        if (vaultImplementation == address(0)) revert VaultImplementationNotSet();
         address targetToken = blueChipTokenAddressBySymbol[blueChipTokenSymbol];
         if (targetToken == address(0)) revert InvalidBlueChipToken();
         if (balanceRatio > 100) revert InvalidRatio();
@@ -240,8 +250,8 @@ contract GridStrategyFactory is Ownable, ReentrancyGuard {
             depositAmount: amount
         });
 
-        GridVault vault = new GridVault(msg.sender, gridInfo);
-        address vaultAddr = address(vault);
+        address vaultAddr = Clones.clone(vaultImplementation);
+        GridVault(vaultAddr).initialize(msg.sender, gridInfo);
 
         userToVault[msg.sender] = vaultAddr;
         vaultAddress.push(vaultAddr);
@@ -393,7 +403,7 @@ contract GridStrategyFactory is Ownable, ReentrancyGuard {
 
 /// @title GridVault
 /// @notice 用户专属的网格策略 Vault，管理 PT 和蓝筹代币的持仓
-contract GridVault {
+contract GridVault is Initializable {
     using SafeERC20 for IERC20;
 
     // ============ Type Declarations ============
@@ -441,8 +451,8 @@ contract GridVault {
 
     // ============ Immutables ============
 
-    address public immutable owner;
-    address public immutable gridStrategyFactory;
+    address public owner;
+    address public gridStrategyFactory;
 
     // ============ State Variables ============
 
@@ -495,7 +505,14 @@ contract GridVault {
 
     // ============ Constructor ============
 
-    constructor(address _owner, GridStrategyFactory.GridInfo memory _gridInfo) {
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    // ============ Initializer ============
+
+    function initialize(address _owner, GridStrategyFactory.GridInfo memory _gridInfo) external initializer {
         owner = _owner;
         gridStrategyFactory = msg.sender;
         gridInfo = _gridInfo;
@@ -588,22 +605,49 @@ contract GridVault {
     }
 
     /// @notice 执行自动 rebalance
+    /// @dev 考虑合约中的稳定币余额（用户追加存款等），优先使用稳定币余额进行再平衡
     function executeRebalance(RebalanceParams calldata params) external onlyFactory {
-        (bool needsRebalance, uint256 currentRatio, uint256 targetRatio) = checkNeedRebalance();
+        (bool needsRebalance, uint256 currentRatio,) = checkNeedRebalance();
         if (!needsRebalance) revert RebalanceNotNeeded();
 
-        (uint256 bluechipValue, uint256 ptValue,) = calculateBothValueRatio();
-        uint256 totalValue = bluechipValue + ptValue;
-        uint256 targetBluechipValue = (totalValue * targetRatio) / 1e18;
+        (uint256 bluechipValue, uint256 ptValue, uint256 stableValue,) = calculateBothValueRatio();
+        uint256 totalValue = bluechipValue + ptValue + stableValue;
 
-        if (currentRatio > targetRatio) {
-            _sellBluechipForPT(bluechipValue - targetBluechipValue, params);
-        } else {
-            _sellPTForBluechip(targetBluechipValue - bluechipValue, params);
+        // balanceRatio 是 PT 占总价值的百分比 (0-100)
+        uint256 targetPtValue = (totalValue * gridInfo.balanceRatio) / 100;
+        uint256 targetBluechipValue = totalValue - targetPtValue;
+
+        // 获取可用的稳定币余额
+        uint256 stableBalance = IERC20(gridInfo.stableCoin).balanceOf(address(this));
+
+        if (ptValue < targetPtValue) {
+            // PT 不足，需要买 PT
+            uint256 ptDeficit = targetPtValue - ptValue;
+
+            if (stableValue >= ptDeficit && stableBalance > 0) {
+                // 优先用稳定币直接买 PT
+                uint256 stableToUse = _usdValueToStableAmount(ptDeficit);
+                if (stableToUse > stableBalance) stableToUse = stableBalance;
+                _buyPTWithStable(stableToUse, params);
+            } else if (stableBalance > 0) {
+                // 先把所有稳定币买 PT，再卖蓝筹币补差额
+                _buyPTWithStable(stableBalance, params);
+                uint256 remainingDeficit = ptDeficit - stableValue;
+                if (remainingDeficit > 0 && bluechipValue > targetBluechipValue) {
+                    _sellBluechipForPT(remainingDeficit, params);
+                }
+            } else {
+                // 没有稳定币，卖蓝筹币买 PT
+                _sellBluechipForPT(ptDeficit, params);
+            }
+        } else if (ptValue > targetPtValue) {
+            // PT 过多，卖 PT 买蓝筹币
+            uint256 ptExcess = ptValue - targetPtValue;
+            _sellPTForBluechip(ptExcess, params);
         }
 
         needRebalance = false;
-        (,, uint256 newRatio) = calculateBothValueRatio();
+        (,,, uint256 newRatio) = calculateBothValueRatio();
         emit Rebalanced(currentRatio, newRatio, tokenBalance.currentBluechipBalance, tokenBalance.currentPTBalance);
     }
 
@@ -637,6 +681,7 @@ contract GridVault {
         if (bluechipBalance > 0) {
             IERC20(gridInfo.targetToken).safeTransfer(owner, bluechipBalance);
         }
+        IERC20(gridInfo.stableCoin).safeTransfer(owner, IERC20(gridInfo.stableCoin).balanceOf(address(this)));
 
         // 重置状态
         tokenBalance.currentBluechipBalance = 0;
@@ -668,11 +713,20 @@ contract GridVault {
 
     // ============ Public View Functions ============
 
-    /// @notice 计算蓝筹代币和 PT 的价值比例
+    /// @notice 计算蓝筹代币、PT 和稳定币的价值及 PT 占比
     /// @dev 所有价值统一转换为 USD 价值（18 decimals）
-    function calculateBothValueRatio() public view returns (uint256 bluechipValue, uint256 ptValue, uint256 ratio) {
+    /// @return bluechipValue 蓝筹代币的 USD 价值
+    /// @return ptValue PT 的 USD 价值
+    /// @return stableValue 合约中稳定币余额的 USD 价值
+    /// @return ratio PT 占总价值的百分比
+    function calculateBothValueRatio()
+        public
+        view
+        returns (uint256 bluechipValue, uint256 ptValue, uint256 stableValue, uint256 ratio)
+    {
+        // 1. 计算蓝筹代币价值
         address priceFeed =
-            GridStrategyFactory(gridStrategyFactory).blueChipPriceFeed(gridInfo.targetTokenSymbol, gridInfo.targetToken);
+            GridStrategyFactory(gridStrategyFactory).blueChipPriceFeed(gridInfo.targetTokenSymbol, gridInfo.stableCoin);
         if (priceFeed == address(0)) revert PriceFeedNotSet();
 
         int256 bluechipPrice = _getLatestPrice(priceFeed);
@@ -681,14 +735,17 @@ contract GridVault {
         uint8 priceDecimals = AggregatorV3Interface(priceFeed).decimals();
         uint8 tokenDecimals = IERC20Metadata(gridInfo.targetToken).decimals();
 
-        // 蓝筹币价值 = 余额 * 价格 / 10^(tokenDecimals + priceDecimals - 18)
-        // 标准化为 18 decimals 的 USD 价值
         bluechipValue = (tokenBalance.currentBluechipBalance * uint256(bluechipPrice) * 1e18) / (10 ** tokenDecimals)
             / (10 ** priceDecimals);
 
+        // 2. 计算 PT 价值
         ptValue = _calculatePTValue();
 
-        uint256 totalValue = bluechipValue + ptValue;
+        // 3. 计算稳定币余额价值
+        stableValue = _calculateStableValue();
+
+        // 4. 计算 PT 占总价值的百分比
+        uint256 totalValue = bluechipValue + ptValue + stableValue;
         ratio = totalValue > 0 ? (ptValue * 100) / totalValue : 0;
     }
 
@@ -698,7 +755,7 @@ contract GridVault {
         view
         returns (bool needsRebalance, uint256 currentRatio, uint256 targetRatio)
     {
-        (,, currentRatio) = calculateBothValueRatio();
+        (,,, currentRatio) = calculateBothValueRatio();
         targetRatio = gridInfo.balanceRatio;
         uint256 threshold = gridInfo.rebalanceThreshold;
 
@@ -708,20 +765,20 @@ contract GridVault {
 
     /// @notice 获取 rebalance 参数
     /// @dev 仅在初始化后调用，返回需要卖出的 token 和数量以达到 balanceRatio
+    /// @dev 如果合约中有稳定币余额，将 tokenIn 返回为稳定币地址（表示可直接使用稳定币购买 PT）
     /// @return chainid 链 ID
-    /// @return tokenIn 需要卖出的 token 地址（价值更大的那个）
+    /// @return tokenIn 需要卖出的 token 地址
     /// @return tokenInAmount 需要卖出的数量
     function getParameters() external view returns (uint256 chainid, address tokenIn, uint256 tokenInAmount) {
         chainid = block.chainid;
 
-        // 获取当前价值（18 decimals USD）
-        (uint256 bluechipValue, uint256 ptValue,) = calculateBothValueRatio();
-        uint256 totalValue = bluechipValue + ptValue;
+        // 获取当前价值（18 decimals USD），包含稳定币余额
+        (uint256 bluechipValue, uint256 ptValue, uint256 stableValue,) = calculateBothValueRatio();
+        uint256 totalValue = bluechipValue + ptValue + stableValue;
 
         // 计算目标价值
         // balanceRatio 是 PT 占总价值的百分比
         uint256 targetPtValue = (totalValue * gridInfo.balanceRatio) / 100;
-        uint256 targetBluechipValue = totalValue - targetPtValue;
 
         if (ptValue > targetPtValue) {
             // PT 价值过高，需要卖 PT 买蓝筹币
@@ -740,21 +797,36 @@ contract GridVault {
             // 再转换为 PT 数量
             uint256 ptToAssetRate = pendleOracle.getPtToAssetRate(targetMarket, TWAP_DURATION);
             tokenInAmount = (assetValue * 1e18) / ptToAssetRate;
-        } else {
-            // 蓝筹币价值过高，需要卖蓝筹币买 PT
-            tokenIn = gridInfo.targetToken;
-            uint256 sellValue = bluechipValue - targetBluechipValue;
+        } else if (ptValue < targetPtValue) {
+            // PT 不足，需要买 PT
+            uint256 ptDeficit = targetPtValue - ptValue;
 
-            // 从 USD 价值（18 decimals）转换为蓝筹币数量
-            address priceFeed =
-                GridStrategyFactory(gridStrategyFactory).blueChipPriceFeedDirect(gridInfo.targetTokenSymbol);
-            int256 bluechipPrice = _getLatestPrice(priceFeed);
-            uint8 priceDecimals = AggregatorV3Interface(priceFeed).decimals();
-            uint8 tokenDecimals = IERC20Metadata(gridInfo.targetToken).decimals();
+            if (stableValue >= ptDeficit) {
+                // 有足够的稳定币直接买 PT，返回稳定币信息
+                tokenIn = gridInfo.stableCoin;
+                uint8 stableDecimals = IERC20Metadata(gridInfo.stableCoin).decimals();
+                address stablePriceFeed =
+                    GridStrategyFactory(gridStrategyFactory).stableCoinPriceFeed(gridInfo.stableCoin);
+                int256 stablePrice = stablePriceFeed != address(0) ? _getLatestPrice(stablePriceFeed) : int256(1e8);
+                uint8 stablePriceDecimals =
+                    stablePriceFeed != address(0) ? AggregatorV3Interface(stablePriceFeed).decimals() : 8;
+                tokenInAmount =
+                    (ptDeficit * (10 ** stableDecimals) * (10 ** stablePriceDecimals)) / (uint256(stablePrice) * 1e18);
+            } else {
+                // 蓝筹币价值过高，需要卖蓝筹币买 PT（扣除可用的稳定币后）
+                tokenIn = gridInfo.targetToken;
+                uint256 sellValue = ptDeficit - stableValue;
 
-            // amountToSell = sellValue * 10^tokenDecimals * 10^priceDecimals / (price * 1e18)
-            tokenInAmount =
-                (sellValue * (10 ** tokenDecimals) * (10 ** priceDecimals)) / (uint256(bluechipPrice) * 1e18);
+                // 从 USD 价值（18 decimals）转换为蓝筹币数量
+                address priceFeed =
+                    GridStrategyFactory(gridStrategyFactory).blueChipPriceFeedDirect(gridInfo.targetTokenSymbol);
+                int256 bluechipPrice = _getLatestPrice(priceFeed);
+                uint8 priceDecimals = AggregatorV3Interface(priceFeed).decimals();
+                uint8 tokenDecimals = IERC20Metadata(gridInfo.targetToken).decimals();
+
+                tokenInAmount =
+                    (sellValue * (10 ** tokenDecimals) * (10 ** priceDecimals)) / (uint256(bluechipPrice) * 1e18);
+            }
         }
     }
 
@@ -835,6 +907,53 @@ contract GridVault {
                     (assetAmount * uint256(stablePrice) * 1e18) / (10 ** stableDecimals) / (10 ** stablePriceDecimals);
             }
         }
+    }
+
+    /// @notice 计算合约中稳定币余额的 USD 价值（18 decimals）
+    function _calculateStableValue() internal view returns (uint256) {
+        uint256 stableBalance = IERC20(gridInfo.stableCoin).balanceOf(address(this));
+        if (stableBalance == 0) return 0;
+
+        address stablePriceFeed = GridStrategyFactory(gridStrategyFactory).stableCoinPriceFeed(gridInfo.stableCoin);
+        int256 stablePrice = stablePriceFeed != address(0) ? _getLatestPrice(stablePriceFeed) : int256(1e8);
+        uint8 stablePriceDecimals =
+            stablePriceFeed != address(0) ? AggregatorV3Interface(stablePriceFeed).decimals() : 8;
+        uint8 stableDecimals = IERC20Metadata(gridInfo.stableCoin).decimals();
+
+        return (stableBalance * uint256(stablePrice) * 1e18) / (10 ** stableDecimals) / (10 ** stablePriceDecimals);
+    }
+
+    /// @notice 将 USD 价值（18 decimals）转换为稳定币数量
+    function _usdValueToStableAmount(uint256 usdValue) internal view returns (uint256) {
+        address stablePriceFeed = GridStrategyFactory(gridStrategyFactory).stableCoinPriceFeed(gridInfo.stableCoin);
+        int256 stablePrice = stablePriceFeed != address(0) ? _getLatestPrice(stablePriceFeed) : int256(1e8);
+        uint8 stablePriceDecimals =
+            stablePriceFeed != address(0) ? AggregatorV3Interface(stablePriceFeed).decimals() : 8;
+        uint8 stableDecimals = IERC20Metadata(gridInfo.stableCoin).decimals();
+
+        // usdValue (18 dec) -> stableAmount (stableDecimals)
+        return (usdValue * (10 ** stableDecimals) * (10 ** stablePriceDecimals)) / (uint256(stablePrice) * 1e18);
+    }
+
+    /// @notice 使用稳定币余额直接购买 PT
+    function _buyPTWithStable(uint256 stableAmount, RebalanceParams calldata params) internal {
+        if (targetMarket == address(0)) revert TargetMarketNotSet();
+
+        IERC20(gridInfo.stableCoin).forceApprove(PENDLE_ROUTER_V4, stableAmount);
+
+        TokenInput memory input = TokenInput({
+            tokenIn: gridInfo.stableCoin,
+            netTokenIn: stableAmount,
+            tokenMintSy: gridInfo.stableCoin,
+            pendleSwap: params.swapStableToBluechip.swapAggregator,
+            swapData: _createSwapData(params.swapStableToBluechip)
+        });
+
+        (uint256 netPtOut,,) = pendleRouter.swapExactTokenForPt(
+            address(this), targetMarket, 0, createDefaultApproxParams(), input, createEmptyLimitOrderData()
+        );
+
+        tokenBalance.currentPTBalance += netPtOut;
     }
 
     function _swapStableToBluechipToken(uint256 stableAmount, SwapParams calldata swap) internal {

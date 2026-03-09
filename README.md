@@ -131,6 +131,18 @@ cre workflow deploy ../my-workflow --target production-settings
 
 ---
 
+## 🔑 Deployed Contracts (Arbitrum Mainnet)
+
+| Contract | Address |
+|----------|---------|
+| **GridVault** (Implementation) | [`0xfE919a43b730f3dBa1d78F2144a4faB89F8977C0`](https://arbiscan.io/address/0xfE919a43b730f3dBa1d78F2144a4faB89F8977C0) |
+| **GridStrategyFactory** | [`0xF8a241EbE072949BDfeDEa1e4d920d8B2E680fe2`](https://arbiscan.io/address/0xF8a241EbE072949BDfeDEa1e4d920d8B2E680fe2) |
+| **GridCREReceiver** | [`0xaBD946D61924968b56975007742abad2Eb246e04`](https://arbiscan.io/address/0xaBD946D61924968b56975007742abad2Eb246e04) |
+
+> All contracts are verified on Arbiscan. The Factory uses the **EIP-1167 Minimal Proxy (Clone)** pattern — each user vault is a lightweight clone of the GridVault implementation, drastically reducing deployment gas costs.
+
+---
+
 ## ✅ Simulation Result
 
 The workflow has been successfully tested using the CRE CLI simulator against production settings:
@@ -146,10 +158,11 @@ $ cre workflow simulate my-workflow --target production-settings
 [USER LOG] Found best market: 0x44688047c0a8bab55bf0b19f9d47d567b2c3319f with APY: 22.25%
 [USER LOG] Market update report written. Status: 2
 [USER LOG] Step 2: Checking vaults for rebalance...
-[USER LOG] No vaults need rebalancing
+[USER LOG] Found 1 vaults needing rebalance
+[USER LOG] Rebalance report written. Status: 2, Vaults: 1
 
 ✓ Workflow Simulation Result:
-"Updated best market: 0x44688047c0a8bab55bf0b19f9d47d567b2c3319f; No vaults need rebalancing"
+"Updated best market: 0x44688047c0a8bab55bf0b19f9d47d567b2c3319f; Rebalanced 1 vaults"
 
 [SIMULATION] Execution finished signal received
 ╭──────────────────────────────────────────────────────╮
@@ -163,6 +176,7 @@ $ cre workflow simulate my-workflow --target production-settings
 > - ✅ Pendle Finance API is queried successfully — best PT market discovered (APY: 22.25%)
 > - ✅ DON consensus report is built and written on-chain (`Status: 2`)
 > - ✅ Vault rebalance check runs against the live Arbitrum factory contract
+> - ✅ Rebalance detection works — found 1 vault needing rebalance and built swap report
 
 ---
 

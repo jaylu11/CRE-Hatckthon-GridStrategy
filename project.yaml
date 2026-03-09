@@ -28,6 +28,8 @@ staging-settings:
   rpcs:
     - chain-name: ethereum-testnet-sepolia
       url: https://ethereum-sepolia-rpc.publicnode.com
+    - chain-name: ethereum-mainnet-arbitrum-1
+      url: https://arbitrum-one-rpc.publicnode.com
 
 # ==========================================================================
 production-settings:
@@ -35,6 +37,6 @@ production-settings:
     - chain-name: ethereum-mainnet
       url: https://eth.llamarpc.com
     - chain-name: ethereum-mainnet-arbitrum-1
-      url: https://arb1.arbitrum.io/rpc
+      url: https://arbitrum-one-rpc.publicnode.com
     - chain-name: ethereum-testnet-sepolia
       url: https://ethereum-sepolia-rpc.publicnode.com

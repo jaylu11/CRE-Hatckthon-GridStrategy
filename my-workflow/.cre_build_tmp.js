@@ -16930,15 +16930,15 @@ var fetchBestPTMarket = (nodeRuntime) => {
 };
 var fetchPendleConvertRoute = (nodeRuntime, tokenIn, tokenOut, amountIn, slippage = 0.01) => {
   const httpClient = new ClientCapability2;
-  const params = new URLSearchParams({
-    tokensIn: tokenIn.toLowerCase(),
-    amountsIn: amountIn,
-    tokensOut: tokenOut.toLowerCase(),
-    slippage: slippage.toString(),
-    enableAggregator: "true"
-  });
+  const queryString = [
+    `tokensIn=${tokenIn.toLowerCase()}`,
+    `amountsIn=${amountIn}`,
+    `tokensOut=${tokenOut.toLowerCase()}`,
+    `slippage=${slippage.toString()}`,
+    `enableAggregator=true`
+  ].join("&");
   const req = {
-    url: `${PENDLE_CONVERT_API}?${params.toString()}`,
+    url: `${PENDLE_CONVERT_API}?${queryString}`,
     method: "GET"
   };
   const resp = httpClient.sendRequest(nodeRuntime, req).result();

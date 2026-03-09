@@ -208,16 +208,16 @@ const fetchPendleConvertRoute = (
   const httpClient = new HTTPClient()
 
   // v2/sdk/convert API 使用复数形式参数
-  const params = new URLSearchParams({
-    tokensIn: tokenIn.toLowerCase(),
-    amountsIn: amountIn,
-    tokensOut: tokenOut.toLowerCase(),
-    slippage: slippage.toString(),
-    enableAggregator: "true"
-  })
+  const queryString = [
+    `tokensIn=${tokenIn.toLowerCase()}`,
+    `amountsIn=${amountIn}`,
+    `tokensOut=${tokenOut.toLowerCase()}`,
+    `slippage=${slippage.toString()}`,
+    `enableAggregator=true`
+  ].join("&")
 
   const req = {
-    url: `${PENDLE_CONVERT_API}?${params.toString()}`,
+    url: `${PENDLE_CONVERT_API}?${queryString}`,
     method: "GET" as const,
   }
 
